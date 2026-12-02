@@ -1,0 +1,17 @@
+Proof of What? (WHAT) — the validator and the mining software
+Copyright 2026 proofofwhat
+
+This repository holds the Aiken validator that defines the WHAT chain, the
+Stratum v1 server that lets SHA-256d hardware mine it, and the Cardano
+transaction builder that turns a winning header into a block.
+
+Licensed under the Apache License, Version 2.0. See LICENSE.
+
+This product includes software developed as part of:
+  - Blaze (https://github.com/butaneprotocol/blaze-cardano), Apache-2.0
+  - aiken-lang/stdlib (https://github.com/aiken-lang/stdlib), Apache-2.0
+
+The documentation here — `README.md`, `design.md`, `OPERATING.md`,
+`TIPLINK.md`, `STRATUM-WIRE.md` and the READMEs under `contracts/` and
+`deploy/` — carries the same licence as the code. The Proof of What? paper is
+not part of this repository; it is published at https://proofofwhat.org.

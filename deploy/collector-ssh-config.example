@@ -1,0 +1,31 @@
+# ~pow/.ssh/config on the collector host.
+#
+# One Host block per network, named edge-<network> to match the
+# tiplink-tunnel@<network> instance that calls it. The RemoteForward port is
+# per-network, and must equal that network's WHAT_LINK_PORT on the edge. Pick
+# the numbers yourself; the software's default link port is 9000.
+
+Host edge-preview
+    HostName <preview edge host or IP>
+    User pow
+    IdentityFile ~/.ssh/tiplink
+    IdentitiesOnly yes
+    StrictHostKeyChecking accept-new
+    ExitOnForwardFailure yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+    RemoteForward <link port> 127.0.0.1:<link port>
+
+# A second network's collector is a different machine — its own cardano-node,
+# its own Ogmios, its own chain — so this block normally lives in that host's
+# config rather than beside the first. Kept here so the shape is obvious.
+Host edge-mainnet
+    HostName <mainnet edge host or IP>
+    User pow
+    IdentityFile ~/.ssh/tiplink
+    IdentitiesOnly yes
+    StrictHostKeyChecking accept-new
+    ExitOnForwardFailure yes
+    ServerAliveInterval 30
+    ServerAliveCountMax 3
+    RemoteForward <link port> 127.0.0.1:<link port>

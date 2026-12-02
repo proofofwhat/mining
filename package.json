@@ -1,0 +1,43 @@
+{
+  "name": "proof-of-what",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Stratum server, block submitter and validator for the Proof of What? (WHAT) chain",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "tsx --test test/*.test.ts",
+    "typecheck": "tsc --noEmit",
+    "contracts": "tsx src/tools/blueprint.ts",
+    "parity": "tsx src/tools/parity.ts",
+    "stratum": "tsx src/main.ts",
+    "collector": "tsx src/tools/collector.ts",
+    "replay": "tsx src/tools/replay.ts",
+    "edge": "tsx src/tools/edge.ts",
+    "genesis": "tsx src/tools/genesis.ts",
+    "reference": "tsx src/tools/reference.ts",
+    "distribute": "tsx src/tools/distribute.ts",
+    "mine": "tsx src/tools/mine.ts",
+    "status": "tsx src/tools/status.ts",
+    "submit": "tsx src/tools/submit.ts",
+    "stratum-miner": "tsx src/tools/stratum-miner.ts",
+    "sweep": "tsx src/tools/sweep.ts",
+    "prepay": "tsx src/tools/prepay.ts",
+    "repair": "tsx src/tools/repair.ts"
+  },
+  "dependencies": {
+    "@blaze-cardano/sdk": "^0.2.22",
+    "libsodium-wrappers-sumo": "^0.8.4"
+  },
+  "devDependencies": {
+    "@types/libsodium-wrappers-sumo": "^0.7.8",
+    "@types/node": "^22.10.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2"
+  },
+  "overrides": {
+    "libsodium-wrappers-sumo": "^0.8.4",
+    "libsodium-sumo": "^0.8.4"
+  }
+}

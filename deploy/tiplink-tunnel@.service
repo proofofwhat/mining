@@ -1,0 +1,30 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Tiplink reverse forward to the %i edge
+Documentation=file:/home/pow/node/TIPLINK.md
+After=network-online.target
+Wants=network-online.target
+
+# A template, instantiated per network: tiplink-tunnel@preview,
+# tiplink-tunnel@mainnet. %i names an ssh host alias — `edge-preview`,
+# `edge-mainnet` — in ~pow/.ssh/config, and that alias carries the RemoteForward
+# port for its network. See collector-ssh-config.example.
+#
+# Mainnet's collector will not be this machine: it needs its own cardano-node
+# and Ogmios, and ~200 GB of chain. The template matters anyway, because the
+# procedure should be identical wherever it runs.
+
+[Service]
+Type=simple
+User=pow
+# ExitOnForwardFailure is in ~/.ssh/config and is not optional: without it ssh
+# connects, silently declines to forward, and leaves a tunnel that looks
+# healthy and carries nothing. It is also what makes a second collector for the
+# same network fail outright rather than quietly sharing the bind — two would
+# both own `attempted` and race to spend ada on one height.
+ExecStart=/usr/bin/ssh -N edge-%i
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

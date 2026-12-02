@@ -1,0 +1,97 @@
+# /etc/default/tiplink-edge-<endpoint> — read by tiplink-edge@<endpoint>.
+#
+# The chain this endpoint serves. Required: the instance name is an endpoint
+# name, not a network, so two endpoints can serve one chain.
+WHAT_NETWORK=<chain>
+
+# One file per endpoint. Everything that must differ between two endpoints —
+# the chain, the ports, the price — is here rather than in the instance name.
+#
+# WHAT_POLICY must match the collector's for this network exactly. A mismatch
+# hands every miner well-formed jobs for a chain that cannot pay them, and only
+# the receiver's `hello` check catches it. The collector prints the right value
+# at startup.
+WHAT_POLICY=<script hash from the collector, 56 hex chars>
+
+# Ports. These only need to be distinct where two instances share a host — but
+# set them explicitly either way, so moving an instance onto a shared box later
+# is a config change rather than a surprise.
+#
+# Give the real chain the defaults below: 3333 is the Stratum convention, so a
+# miner who points at it without thinking should reach a chain whose coins are
+# worth something. Put testnets on ports of their own, and keep each instance's
+# three ports distinct from every other instance sharing the box.
+WHAT_STRATUM_PORT=3333
+WHAT_LINK_PORT=9000
+
+# The read-only JSON API of src/api/server.ts: what this box has been told
+# about the chain, served over HTTP for the site's status page and anyone else
+# who wants it. Unset or 0 turns it off, which is the default.
+#
+# Nothing it serves is a secret — the same figures are on the chain, and it is
+# GET only, holds no key and cannot move the chain — so the exposure is the
+# endpoint's availability rather than its contents.
+WHAT_API_PORT=8080
+
+# Which interface the API binds. Empty means every one, which needs its own ufw
+# rule to be reachable.
+#
+# Set it to 127.0.0.1 wherever something terminates TLS in front — see
+# Caddyfile.example. The only path in is then through that, and opening a
+# firewall port later cannot accidentally publish the plaintext one.
+WHAT_API_HOST=127.0.0.1
+
+# The ada fee per block this endpoint publishes, in lovelace. **Zero is free**
+# — this endpoint funds every block anybody finds, which is configuration 5.
+#
+# Set it to something. A blank value used to mean free, and the node now refuses
+# to start on one: `--prepay-price` expanded to nothing looked exactly like an
+# unset variable, and the two have opposite consequences — one is an operator
+# serving for nothing on purpose, the other is an operator who believes they are
+# charging and is not. That is design.md §B PP2-07, and a figure of 0 says
+# which you meant.
+#
+# Must equal WHAT_PREPAY_PRICE on the collector. The collector derives each
+# miner's prepay address from the figure and draws on it; this half publishes it
+# and names it in refusals, because a miner cannot derive their address without
+# it. A disagreement refuses the link rather than mispricing every miner.
+WHAT_PREPAY_PRICE=0
+
+# A free endpoint and a prepaid one, on one chain, one collector and one key,
+# are two instances that differ in three values:
+#
+#   /etc/default/tiplink-edge-<chain>
+#     WHAT_NETWORK=<chain>  WHAT_STRATUM_PORT=<a>  WHAT_LINK_PORT=<x>
+#     WHAT_PREPAY_PRICE=0              # free: the operator funds every block
+#
+#   /etc/default/tiplink-edge-<chain>-prepay
+#     WHAT_NETWORK=<chain>  WHAT_STRATUM_PORT=<b>  WHAT_LINK_PORT=<y>
+#     WHAT_PREPAY_PRICE=<lovelace>     # each miner pays from their own prepay
+#
+# The collector then runs with `--link <x>:0 --link <y>:<lovelace>`, and its ssh
+# tunnel carries both ports. Only WHAT_API_PORT differs in one more way: one
+# endpoint serves the reading, the other leaves it off, because two readers of
+# one chain would be two answers to the same question.
+
+# Sessions this edge will hold at once. Set it below what the box can hold: a
+# refused connection is a log line, an OOM kill is the node going away. The
+# server's own default is 4,096, which suits a box with the memory for it; a
+# single-core box with a few hundred MB free wants a couple of hundred.
+WHAT_MAX_CONNECTIONS=128
+
+# A READER: the reading and no miners.
+#
+#   /etc/default/tiplink-edge-<chain>-reader
+#     WHAT_NETWORK=<chain>  WHAT_LINK_PORT=<z>
+#     WHAT_STRATUM_PORT=     # unused; --no-stratum is what turns it off
+#     WHAT_API_PORT=<api>  WHAT_API_HOST=127.0.0.1
+#     WHAT_PREPAY_PRICE=0    # a reader's link is a free one
+#     WHAT_EDGE_FLAGS=--no-stratum
+#
+# Give the reading its own process and its own link, so it is up whenever the
+# collector is. Carried as an extra on a mining endpoint instead, stopping that
+# Stratum server takes the reading down with it, and moving it means editing
+# this variable first and remembering to.
+#
+# Exactly one process should serve it: two readers of one chain are two answers
+# to the same question, and the port would not take two listeners anyway.

@@ -1,0 +1,28 @@
+node_modules/
+*.log
+
+# Aiken build outputs and fetched dependencies, one set per project.
+# `build/packages/` is where the published validator this repository depends on
+# is downloaded to, so it is a cache and never a source — the pin that decides
+# what lands there is in each project's `aiken.toml`, and it is committed.
+prepay/build/
+prepay/plutus.json
+parity/build/
+parity/plutus.json
+
+# Derived script, policy id and address for a given set of parameters.
+artifacts/
+
+# Hot wallet key and node endpoints. Never commit these.
+.env
+*.skey
+
+# Mined headers, kept so a transaction can be retried without re-mining.
+solutions/
+
+# The pool's share ledger and balances. `--ledger` defaults to a relative
+# path, so an operator running the server from this directory writes it here.
+pool.json
+
+# No lockfiles; .npmrc stops npm writing them.
+package-lock.json

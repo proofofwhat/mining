@@ -1,0 +1,52 @@
+# TLS in front of the read-only API, on the edge box.
+#
+# Install to /etc/caddy/Caddyfile. Caddy comes from Ubuntu's own repository
+# (24.04 ships 2.6.2), deliberately rather than from a third-party apt source:
+# one fewer key to trust and it gets security updates with everything else.
+#
+#   sudo apt install caddy
+#   sudo install -m 644 Caddyfile.example /etc/caddy/Caddyfile   # then edit
+#   sudo ufw allow 80/tcp comment 'acme http-01'
+#   sudo ufw allow 443/tcp comment 'what api'
+#   sudo systemctl restart caddy
+#
+# Caddy obtains and renews the certificate by itself. **80 and 443 both have to
+# be open before it can**: it tries TLS-ALPN on 443 and falls back to HTTP-01
+# on 80, and with neither reachable it retries forever while serving nothing.
+#
+# Opening those ports is the act that publishes the reading — the same rule the
+# Stratum port follows. Until then the endpoint is reachable over an ssh
+# forward and nowhere else:
+#
+#   ssh -N -L 18081:127.0.0.1:<api port> pow@<edge>
+#   curl http://127.0.0.1:18081/tip
+#
+# The API itself binds 127.0.0.1 (WHAT_API_HOST), so this is the only way in
+# and a later firewall change cannot expose the plaintext port by accident.
+
+# One block per name, and one name per network: put the hostname that points at
+# this box here. A second network's edge is a second block, or better a second
+# box with its own file.
+your-endpoint.example.com {
+	# Everything this serves is public chain data, GET only, from a process
+	# that holds no key and cannot move the chain. The exposure is the box's
+	# availability, not its contents.
+	reverse_proxy 127.0.0.1:<api port>   # WHAT_API_PORT on this instance
+
+	# The API sets its own `cache-control: public, max-age=5`, and Caddy passes
+	# it through. That is what protects a one-cpu box from a page that
+	# refreshes in a loop, so it is worth not overriding here.
+
+	# Nothing is uploaded to a read-only API. A cap keeps a request that tries
+	# from being carried as far as the application.
+	request_body {
+		max_size 4KB
+	}
+
+	log {
+		output file /var/log/caddy/what-api.log {
+			roll_size 10MB
+			roll_keep 5
+		}
+	}
+}

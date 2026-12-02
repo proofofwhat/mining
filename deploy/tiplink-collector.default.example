@@ -1,0 +1,59 @@
+# /etc/default/tiplink-collector-<network> — read by
+# tiplink-collector@<network>.service. One file per network.
+#
+# The signing key that funds blocks. Per-network, never shared: a mainnet key
+# must not exist on a box that also runs a testnet collector.
+#   chmod 600, owned by pow.
+WHAT_KEY=/home/pow/hot-<chain>.skey
+
+# Ogmios for THIS network, on loopback. It has no authentication, so it must
+# never be bound to a public interface.
+WHAT_OGMIOS=ws://127.0.0.1:1337
+
+# Must equal this network's WHAT_LINK_PORT on the edge, and the RemoteForward
+# port of the edge-<network> alias in ~pow/.ssh/config. One per network, and
+# distinct wherever two instances share a host. The software's default is 9000.
+WHAT_LINK_PORT=9000
+
+# solo commits each miner's own address; pool commits this wallet's and pays
+# out from the share ledger. Run solo until shares credit at depth — at zero
+# confirmations a rollback leaves the pool owing WHAT it never received.
+WHAT_MODE=solo
+
+# The block log: one line per WHAT block, which is what readers are served
+# from. Per network, and distinct, or two chains would interleave in one file.
+#
+# A cache, not a record of record: `npm run replay` rebuilds it from the chain,
+# so losing it costs a command rather than a history. Leave it unset to take
+# the default, blocks-<network>.ndjson under the checkout.
+WHAT_BLOCKS=/home/pow/node/blocks-<chain>.ndjson
+
+# The ada fee per block, in lovelace. **Zero is free** — you fund every block
+# anybody finds, which is configuration 5.
+#
+# Set it to something. A blank value used to mean free, and the node now refuses
+# to start on one: `--prepay-price` expanded to nothing is indistinguishable
+# from an unset variable, and the two have opposite consequences
+# (design.md §B PP2-07). A figure of 0 says which you meant.
+#
+# It must equal WHAT_PREPAY_PRICE in /etc/default/tiplink-edge-<network>: the
+# collector derives each miner's prepay address from this figure and draws on it,
+# the edge publishes it and names it in refusals, and `hello` refuses the link
+# outright if the two disagree. That is deliberate — two copies with nothing
+# comparing them would have every miner funding an address nobody reads.
+#
+# Changing it moves every prepay address, so a funded balance has to be
+# reclaimed from the old one and sent to the new. Publish it wherever the
+# endpoint is published: a miner cannot derive their address without it.
+WHAT_PREPAY_PRICE=0
+
+# More than one endpoint from this one key and wallet. Repeatable `--link`, with
+# the price per link, so a free endpoint and a prepaid one can mine the same
+# chain. Each needs its own ssh RemoteForward and its own edge.
+#
+#   WHAT_LINKS="--link <port>:0 --link <other port>:<lovelace>"
+#
+# Set this and WHAT_LINK_PORT/WHAT_PREPAY_PRICE are ignored. Pool mode takes one
+# link only: two edges would keep two share ledgers for blocks paid to one
+# address, and `distribute` cannot reconcile them.
+WHAT_LINKS=

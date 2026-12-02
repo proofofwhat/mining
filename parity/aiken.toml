@@ -1,0 +1,25 @@
+name = "proofofwhat/parity"
+version = "0.1.0"
+compiler = "v1.1.24"
+plutus = "v3"
+description = "Cross-implementation parity vectors for the WHAT difficulty rule"
+
+[repository]
+user = "proofofwhat"
+project = "mining"
+platform = "github"
+
+# The difficulty rule this checks against lives in the validator, which is
+# published separately. Pinned, because a parity run is only meaningful against
+# a known version of the rule.
+[[dependencies]]
+name = "aiken-lang/stdlib"
+version = "v4.0.0"
+source = "github"
+
+[[dependencies]]
+name = "proofofwhat/contracts"
+version = "v1.0.1"
+source = "github"
+
+[config]

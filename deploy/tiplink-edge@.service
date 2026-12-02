@@ -1,0 +1,77 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Proof of What Stratum edge, %i (tiplink receiver)
+Documentation=file:/home/pow/node/TIPLINK.md
+After=network-online.target
+Wants=network-online.target
+
+# A template, instantiated per **endpoint**: tiplink-edge@preview,
+# tiplink-edge@preview-prepay, tiplink-edge@mainnet. Every value including the
+# chain lives in /etc/default/tiplink-edge-%i, so %i names a configuration
+# rather than selecting one.
+#
+# %i cannot be the network, which is why WHAT_NETWORK is required and an
+# instance without it will not start: one collector can serve several
+# endpoints, and a free Stratum server and a prepaid one on the same chain are
+# two instances for one network.
+#
+# What that gave up is smaller than it looks. A mislabelled instance was never
+# what kept a box off the wrong chain — WHAT_POLICY is, because the receiver
+# refuses a `hello` whose policy or network disagrees with its own, and that
+# check reads the collector's actual answer rather than a filename. The naming
+# convention was a reminder; the handshake is the guard.
+
+[Service]
+Type=simple
+User=pow
+WorkingDirectory=/home/pow/node
+Environment=PATH=/usr/bin:/bin:/usr/local/bin
+# WHAT_POLICY must match the collector's for THIS network. A mismatch would
+# hand every miner well-formed jobs for a chain that cannot pay them; the
+# receiver refusing a mismatched hello is the only thing that catches it.
+# WHAT_STRATUM_PORT and WHAT_LINK_PORT keep the instances apart.
+EnvironmentFile=/etc/default/tiplink-edge-%i
+# WHAT_API_PORT is optional: unset or 0 leaves the read-only JSON API off, and
+# an empty expansion here is read as off rather than as a bad port. WHAT_API_HOST
+# defaults to every interface when empty; set it to 127.0.0.1 where something
+# terminates TLS in front, so no firewall change can expose the plaintext port.
+# WHAT_PREPAY_PRICE is configuration 2, and must equal the collector's or
+# `hello` refuses the link — see Hello.prepayPrice. Unset means configuration 5,
+# where this endpoint funds every block anybody finds -- but spell that as 0
+# rather than leaving the variable blank. A blank expansion is refused at
+# startup now, because it is indistinguishable from an unset variable and means
+# the opposite (design.md §B PP2-07). Still passed **last**, so a blank one
+# cannot be mistaken for the next flag's value either.
+# WHAT_EDGE_FLAGS carries bare flags, and `--no-stratum` is the one that
+# matters: it makes this instance a **reader** — the receiver and the API, no
+# Stratum port, no miners — so the reading stays up when a mining endpoint is
+# stopped. No braces, for the reason the collector unit explains at length: a
+# `${VAR}` is one argument and a `$VAR` is split at whitespace.
+#
+# WHAT_MAX_CONNECTIONS caps the sessions this edge holds. The server's own
+# default is 4,096, which suits a box with the memory for it; a single-core box
+# with a few hundred MB free wants a couple of hundred. A refused connection is
+# a log line and recoverable, an OOM kill is the node going away. Set it in the
+# instance's own /etc/default file rather than a drop-in, so the cap lives
+# somewhere a second deployment would copy.
+ExecStart=/usr/bin/npm run edge -- --network ${WHAT_NETWORK} --policy ${WHAT_POLICY} \
+    --port ${WHAT_STRATUM_PORT} --link-host 127.0.0.1 --link-port ${WHAT_LINK_PORT} \
+    --api-port ${WHAT_API_PORT} --api-host ${WHAT_API_HOST} \
+    --max-connections ${WHAT_MAX_CONNECTIONS} \
+    --prepay-price ${WHAT_PREPAY_PRICE} \
+    $WHAT_EDGE_FLAGS
+Restart=always
+RestartSec=5
+
+# It holds no key and reads no chain, so give it nothing it does not need.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/pow/node
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

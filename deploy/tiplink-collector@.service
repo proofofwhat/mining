@@ -1,0 +1,75 @@
+[Unit]
+StartLimitIntervalSec=0
+Description=Proof of What collector, %i (chain side of the tiplink)
+Documentation=file:/home/pow/node/TIPLINK.md
+After=network-online.target
+Wants=network-online.target
+
+# A template, instantiated per network: tiplink-collector@preview,
+# tiplink-collector@mainnet. %i goes straight to --network, so it selects the
+# chain and the artifacts file read for it.
+#
+# This is the half that holds the payment key and talks to Ogmios. It listens on
+# loopback; the ssh reverse forward from tiplink-tunnel@%i is what carries that
+# port to the edge. Nothing here is reachable from the internet.
+#
+# It replaces stub-collector.ts, which has no chain behind it. Do not run both
+# for the same network — the port will not take two listeners, and the one that
+# wins would be arbitrary.
+
+[Service]
+Type=simple
+User=pow
+WorkingDirectory=/home/pow/node
+# Node is installed user-local on a block-producer host, to avoid adding an apt
+# repo there. Adjust if this box got Node from a package.
+Environment=PATH=/home/pow/.local/node/bin:/usr/bin:/bin
+EnvironmentFile=/etc/default/tiplink-collector-%i
+# WHAT_BLOCKS is the block log — the per-block history readers are served
+# from. It is a cache: `npm run replay` rebuilds it from the chain, so losing
+# it costs a command. An empty expansion leaves the default, blocks-%i.ndjson
+# under WorkingDirectory, which ReadWritePaths already covers.
+# WHAT_LINKS is one or more `--link <port>[:<lovelace>]`, and it is how a single
+# collector serves more than one endpoint from one key and one wallet — a free
+# one and a prepaid one, say. The price belongs to the link, each edge declares
+# its own, and `hello` refuses *that* link alone on a disagreement. A price of 0
+# or none is free: this wallet funds every block those miners find.
+#
+#   WHAT_LINKS="--link <port>:0 --link <other port>:<lovelace>"
+#
+# Leave it empty to use WHAT_LINK_PORT and WHAT_PREPAY_PRICE, which are the
+# one-link spelling. Both are passed **last** so an empty expansion has no
+# following flag to swallow.
+# Spell free as 0 rather than blank: a blank WHAT_PREPAY_PRICE is refused at
+# startup, because it looks the same as an unset variable and means the
+# opposite (design.md §B PP2-07).
+#
+# **`$WHAT_LINKS` has no braces, and that is not a typo.** In an ExecStart,
+# `${VAR}` is a single argument while `$VAR` is split at whitespace — so braces
+# here would hand the whole list over as one argv entry, which matches nothing
+# and leaves the node serving one link on WHAT_LINK_PORT while looking perfectly
+# healthy. The collector now refuses to start on that shape rather than letting
+# it pass.
+ExecStart=/home/pow/.local/node/bin/npm run collector -- --network %i \
+    --key ${WHAT_KEY} --ogmios ${WHAT_OGMIOS} \
+    --mode ${WHAT_MODE} \
+    --blocks ${WHAT_BLOCKS} \
+    --port ${WHAT_LINK_PORT} \
+    --prepay-price ${WHAT_PREPAY_PRICE} \
+    $WHAT_LINKS
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+# Read-only home is enough: it reads the signing key and artifacts, and writes
+# only under the checkout.
+ProtectHome=read-only
+ReadWritePaths=/home/pow/node
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
