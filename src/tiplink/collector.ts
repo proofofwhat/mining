@@ -432,6 +432,10 @@ export class Collector {
       // not broadcast. The edge applies the policy and names the figure in its
       // refusal; this is the only copy. See `Hello.prepayPrice`.
       prepayPrice: priceOf(link).toString(),
+      // The other half of what a gate needs to derive an address: the endpoint
+      // that draws. Sent only where there is one — a free link has no prepay
+      // and nothing to derive. See `Hello.prepayEndpoint`.
+      ...(link.prepay ? { prepayEndpoint: link.prepay.spenderAddress } : {}),
     });
     if (this.state) this.send(link, encodeState(++this.seq, this.state, this.ref));
     this.tick();

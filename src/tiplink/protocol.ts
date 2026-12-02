@@ -123,6 +123,36 @@ export interface Hello {
    * Optional, so a `hello` from a collector that predates this still decodes.
    */
   prepayPrice?: string;
+  /**
+   * The endpoint address that draws, bech32: the prepay agreement's `spender`.
+   *
+   * Propagated for the same reason as the price, and it completes the set. A
+   * prepay address is the hash of five facts — chain, payout, authoriser,
+   * endpoint, price — and the edge held four of them: the chain from
+   * `--policy`, the payout and authoriser from the miner's own username, the
+   * price from the field above. Without the endpoint it could not derive the
+   * address at all, so a refusal could only quote one the collector had
+   * already read back. That made the address conditional on a chain read
+   * succeeding: absent on the first refusal, and absent forever if the read
+   * kept failing, because a failed lookup is deliberately forgotten rather
+   * than cached.
+   *
+   * **The rejection string is the only channel that reaches a rig.** A miner
+   * running stock firmware sees that line and nothing else — not the edge's
+   * log, not the collector's — so an address that is merely usually there is a
+   * miner who cannot pay. Deriving it at the gate makes it unconditional:
+   * `derivePrepay` is pure, the validator is in the committed blueprint lock,
+   * and nothing about naming where to send ada needs the chain.
+   *
+   * Like the price, it is the collector's to state. The endpoint address is
+   * the one the key signs with, so a flag on the edge would be a second copy
+   * that could disagree with the only one that matters.
+   *
+   * Optional, so a `hello` from a collector that predates this still decodes;
+   * a gate that never receives it falls back to naming an address only once a
+   * read has returned one.
+   */
+  prepayEndpoint?: string;
 }
 
 /**

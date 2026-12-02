@@ -528,6 +528,74 @@ test("the cursor is re-established from where the follower actually is", async (
   );
 });
 
+// ## The restart, when the restart itself fails
+//
+// Preview, 2026-11-28 14:54:24: Ogmios dropped the socket, the follower caught
+// it, waited its 5 s and called `onResyncNeeded` — which reads the tip through
+// the same provider, which was still reconnecting (it came back at 14:54:56).
+// That throw sat in the catch block, so it escaped the loop, `started`
+// rejected, and the follower was gone for the life of the process. The tip
+// poll shares nothing with it and carried on, so the block log stopped at 4,296
+// while the status page went on reporting the real tip, 4,312, for two and a
+// half hours. The wait is always shorter than a reconnect, so this is the
+// ordinary outcome of a dropped socket rather than a race nobody will hit.
+
+test("a resync that throws is retried, not the end of the follower", async () => {
+  const { follow } = await import("../src/chain/follow-ogmios.js");
+
+  const lines: string[] = [];
+  let asks = 0;
+  let resyncs = 0;
+
+  const fake = {
+    reconnect: async () => undefined,
+    findIntersection: async (points: Array<{ slot: number; id: string }>) => ({
+      intersection: points[0] ?? { slot: 100, id: "block100" },
+      tip: { slot: 300, id: "block300" },
+    }),
+    nextBlock: async () => {
+      asks += 1;
+      // The socket goes, exactly as it did: not a timeout, so this is the
+      // outer catch and not the cursor path.
+      if (asks === 1) throw new Error("Ogmios connection closed");
+      running.stop();
+      return {
+        direction: "forward" as const,
+        block: { type: "praos", id: "block250", slot: 250, height: 30, transactions: [] },
+        tip: { slot: 300, id: "block300" },
+      };
+    },
+  };
+
+  const running = follow<FakeState>({
+    provider: fake as never,
+    config,
+    startFrom: [{ slot: 200, id: "block200" }],
+    log: (l) => lines.push(l),
+    onResyncNeeded: async () => {
+      resyncs += 1;
+      // What a provider that is still connecting says.
+      if (resyncs === 1) throw new Error("Ogmios provider is not connected — call connect() first");
+      return [{ slot: 200, id: "block200" }];
+    },
+  });
+
+  // `started` resolving rather than rejecting is the whole assertion: before
+  // the fix this promise rejected and nothing followed the chain again.
+  await running.started;
+
+  assert.equal(resyncs, 1, "the failed resync is not retried inside the catch");
+  assert.ok(
+    lines.some((l) => l.includes("resync after that failed too")),
+    `and the failure is said out loud: ${lines.join(" → ")}`,
+  );
+  assert.equal(
+    running.follower.state.height,
+    30,
+    "the follower came round again on the point it already had and applied the next block",
+  );
+});
+
 // ## Funding a build from the followed view
 //
 // The last address walk: Blaze asks the wallet for its UTxOs during coin

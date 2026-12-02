@@ -359,6 +359,9 @@ if (prepayPrice !== undefined) {
   const price = prepayPrice;
   prepay = new PrepayEndpoint(provider, artifacts, hotAddress, price);
   gate = new PrepayGate(prepay, price, log);
+  // Here the terms are simply to hand, so a refusal names the address from the
+  // first one. Across the tiplink they arrive in `hello`.
+  gate.useTerms(artifacts, hotAddress);
   console.log(`  prepay      ${(Number(price) / 1e6).toFixed(6)} ADA a block, miners must be funded`);
   if (price > 0n && price < priceFloor()) {
     console.log(

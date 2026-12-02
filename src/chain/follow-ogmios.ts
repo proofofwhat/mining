@@ -308,7 +308,28 @@ export function follow<S>(options: FollowOptions<S>): {
         if (stopped) return;
         log(`follower: ${(err as Error).message} — restarting in 5s`);
         await new Promise((r) => setTimeout(r, 5_000));
-        if (options.onResyncNeeded) points = await options.onResyncNeeded("origin");
+        // The resync is the recovery, so a throw of its own must not escape:
+        // until 2026-11-28 this call sat bare in the catch block, where it did
+        // escape, the `started` promise rejected, and the follower was gone for
+        // the life of the process. Which is the *normal* outcome of an Ogmios
+        // drop, not bad luck — the wait here is 5 s and the reconnect took 32,
+        // so `onResyncNeeded` read the tip through a provider that was still
+        // connecting, threw "not connected", and Preview's block log stopped at
+        // 4,296 while the audit poll went on reporting 4,312 for two and a half
+        // hours. Keep the point we had and come round again instead: the loop's
+        // own `findIntersection` will fail the same way while Ogmios is down,
+        // and that failure lands back here, which is a retry every 5 s for as
+        // long as it takes rather than one attempt and a silent death.
+        if (options.onResyncNeeded) {
+          try {
+            points = await options.onResyncNeeded("origin");
+          } catch (resyncErr) {
+            log(
+              `follower: the resync after that failed too (${(resyncErr as Error).message}) — ` +
+                "keeping the last point and trying again",
+            );
+          }
+        }
       }
     }
   })();

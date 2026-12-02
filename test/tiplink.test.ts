@@ -5,7 +5,7 @@ import test from "node:test";
 import { SubmitPipeline } from "../src/submit/pipeline.js";
 import { Collector } from "../src/tiplink/collector.js";
 import { Receiver, type TipConsumer } from "../src/tiplink/receiver.js";
-import { PrepayGate } from "../src/chain/prepay.js";
+import { PrepayGate, derivePrepay } from "../src/chain/prepay.js";
 import {
   FrameReader,
   MAX_FRAME_BYTES,
@@ -1090,15 +1090,16 @@ test("the clock is read from the chain tip alone, not from the tip UTxO", async 
 // prepay — crosses the seam as `prepay-ask` / `prepay-holdings`.
 
 /** A hello a collector charging `price` would send. */
-function helloAt(price?: bigint): Frame {
+function helloAt(price?: bigint, endpoint?: string, policy: string = POLICY): Frame {
   return {
     t: "hello",
     v: PROTOCOL_VERSION,
     network: "preview",
-    policy: POLICY,
+    policy,
     scriptAddress: "addr_test1wexample",
     mode: "solo",
     ...(price === undefined ? {} : { prepayPrice: price.toString() }),
+    ...(endpoint === undefined ? {} : { prepayEndpoint: endpoint }),
   };
 }
 
@@ -1932,4 +1933,225 @@ test("PP2-09 fixed: the funder comes from the coinbase, not the edge's miner fie
     !asked.includes(named.toBech32()),
     "and never about the label, whose docstring says it carries no authority",
   );
+});
+
+/**
+ * A collector that fell behind, and an edge that went on serving the old tip.
+ *
+ * The failure this pins had two halves. A collector's follower can die while
+ * its tip poll carries on — they share nothing — so the edge is told about
+ * blocks the collector's log does not hold. The edge asks for them, is answered
+ * empty, and latches; and while the latch was a flag cleared only on a new
+ * connection, a collector that recovered and filled the gap could not clear it.
+ * The edge went on serving a height well behind the tip with nothing in either
+ * log to say why.
+ *
+ * Two things had to change for that to end by itself: the latch remembers the
+ * height so the collector's own summary can clear it, and the ask looks for a
+ * hole rather than only for the end of the cache — a live `block` frame puts
+ * the tip in the cache whatever came before it, so "the newest row is the tip"
+ * can be true with blocks missing underneath it.
+ */
+test("an edge whose collector fell behind catches up without a reconnect", async () => {
+  const collector = new FakeCollector();
+  const port = await collector.listen();
+  const server = consumer();
+  const receiver = new Receiver({
+    server,
+    network: "preview",
+    policy: POLICY,
+    port,
+    cacheBlocks: 32,
+    log: () => undefined,
+  });
+
+  // The collector's log, grown under the receiver exactly as a catch-up grows it.
+  let rows = [100, 101, 102].map((h) => row(h, 1_761_000_000_000 + h * 600_000));
+  const asked: number[] = [];
+  collector.onBackfill((frame) => {
+    asked.push(frame.from);
+    const at = rows.findIndex((r) => r.height >= frame.from);
+    collector.send({
+      t: "blocks",
+      id: frame.id,
+      rows: at < 0 ? [] : rows.slice(at),
+      more: false,
+      summary: logSummary(rows),
+    });
+  });
+
+  receiver.connect();
+  await until(() => collector.hasPeer, "the collector to accept");
+  collector.hello();
+  collector.tick(1_761_570_123_456);
+  collector.state(stateAt(102));
+  await until(() => receiver.blockCache.rows.length === 3, "the first backfill", 3_000);
+
+  // The follower dies. The tip poll does not, so the edge is told about blocks
+  // the collector's log does not hold, and the backfill comes back empty.
+  collector.state(stateAt(105));
+  await until(() => asked.length === 2, "an ask for the rows above the log", 3_000);
+  assert.equal(asked.at(-1), 103);
+
+  // Which must stop the asking: a request per block for rows that do not exist
+  // is the loop the latch is there to prevent.
+  collector.state(stateAt(106));
+  collector.tick(1_761_570_124_000);
+  await until(() => receiver.facts.lastTickAt > 0, "a tick after the empty answer");
+  assert.equal(asked.length, 2, "it does not ask again while the log is still short");
+
+  // The collector is restarted; its catch-up fills the hole and the next live
+  // block is the first thing that says so. Its summary is what unlatches the
+  // edge — and the row itself arrives at the tip, over the gap.
+  rows = [100, 101, 102, 103, 104, 105, 106, 107].map((h) =>
+    row(h, 1_761_000_000_000 + h * 600_000),
+  );
+  collector.send({ t: "block", seq: 50, row: rows.at(-1)!, summary: logSummary(rows) });
+  await until(() => receiver.blockCache.rows.at(-1)?.height === 107, "the live block");
+  assert.deepEqual(
+    receiver.blockCache.rows.map((r) => r.height),
+    [100, 101, 102, 107],
+    "the hole is kept rather than papered over — the row above it is still the chain's",
+  );
+
+  collector.state(stateAt(107));
+  await until(() => receiver.blockCache.rows.length === 8, "the hole to close", 3_000);
+  assert.deepEqual(
+    receiver.blockCache.rows.map((r) => r.height),
+    [100, 101, 102, 103, 104, 105, 106, 107],
+    "filled in ascending order, with the tip still at the end of the cache",
+  );
+
+  await receiver.close();
+  await collector.close();
+});
+
+/**
+ * The other half of that: a hole the collector cannot serve at all.
+ *
+ * Chain-sync can stop dead on a block Ogmios will not serialise, and a
+ * catch-up that cannot reach it leaves a real hole — `complete: false` is the
+ * collector saying so. The gap scan must step over that height rather than ask
+ * for it once per block for the life of the link.
+ */
+test("a hole the collector does not have is asked for once, not every block", async () => {
+  const collector = new FakeCollector();
+  const port = await collector.listen();
+  const server = consumer();
+  const receiver = new Receiver({
+    server,
+    network: "preview",
+    policy: POLICY,
+    port,
+    cacheBlocks: 32,
+    log: () => undefined,
+  });
+
+  // 203 is missing from the collector's own log, and always will be.
+  const rows = [200, 201, 202, 204, 205].map((h) => row(h, 1_761_000_000_000 + h * 600_000));
+  const asked: number[] = [];
+  collector.onBackfill((frame) => {
+    asked.push(frame.from);
+    const at = rows.findIndex((r) => r.height >= frame.from);
+    collector.send({
+      t: "blocks",
+      id: frame.id,
+      rows: at < 0 ? [] : rows.slice(at),
+      more: false,
+      summary: logSummary(rows),
+    });
+  });
+
+  receiver.connect();
+  await until(() => collector.hasPeer, "the collector to accept");
+  collector.hello();
+  collector.tick(1_761_570_123_456);
+  collector.state(stateAt(205));
+  await until(() => receiver.blockCache.rows.length === 5, "the backfill", 3_000);
+
+  // The gap is asked for once — it has to be, because an empty cache and a
+  // short log look the same from here until the answer comes back.
+  collector.send({ t: "block", seq: 60, row: row(206, 1_761_123_600_000), summary: logSummary(rows) });
+  collector.state(stateAt(206));
+  await until(() => asked.includes(203), "the one ask for the hole", 3_000);
+  const afterGapAsk = asked.length;
+
+  for (const height of [207, 208]) {
+    collector.send({
+      t: "block",
+      seq: 60 + height,
+      row: row(height, 1_761_000_000_000 + height * 600_000),
+      summary: logSummary(rows),
+    });
+    collector.state(stateAt(height));
+    await until(() => receiver.blockCache.rows.at(-1)?.height === height, `block ${height}`, 3_000);
+  }
+
+  assert.equal(asked.length, afterGapAsk, "the unreachable height is not asked for again");
+  assert.deepEqual(
+    receiver.blockCache.rows.map((r) => r.height),
+    [200, 201, 202, 204, 205, 206, 207, 208],
+    "and the hole stays visible, because the collector's log has one",
+  );
+
+  await receiver.close();
+  await collector.close();
+});
+
+test("hello's endpoint lets the edge name the address with nothing read", async (t) => {
+  // A refusal has to name where to send ada, and it used to be able to only
+  // once a balance read had returned an address — so never on a first refusal,
+  // and never at all while the lookup kept failing. With `prepayEndpoint` on
+  // the wire the edge derives it instead: no ask, no answer, no provider.
+  const collector = new FakeCollector();
+  const port = await collector.listen();
+  const server = consumer();
+  const endpoint = new Core.Address({
+    type: Core.AddressType.EnterpriseKey,
+    networkId: Core.NetworkId.Testnet,
+    paymentPart: { type: Core.CredentialType.KeyHash, hash: "7e".repeat(28) as Core.Hash28ByteBase16 },
+  });
+  // A real network's policy id, because `derivePrepay` pins one per named
+  // network and refuses anything else. The POLICY the other tests use is fine
+  // for a chain comparison and not for a derivation.
+  const previewPolicy = "af786bdfbbca193ceb8352b40576471c0ddca6d6261762448ad0397f";
+  const gate = new PrepayGate(
+    { read: async (payout) => await receiver.read(payout) },
+    2_200_000n,
+  );
+  const receiver: Receiver = new Receiver({
+    server,
+    network: "preview",
+    policy: previewPolicy,
+    prepayPrice: 2_200_000n,
+    gate,
+    port,
+    log: () => undefined,
+  });
+  t.after(async () => {
+    await receiver.close();
+    await collector.close();
+  });
+  receiver.connect();
+  await until(() => collector.hasPeer, "the collector to accept");
+
+  const miner = Core.Address.fromBech32(MINER);
+  // Before hello there is nothing to derive from, which is the old behaviour.
+  assert.ok(!gate.refusalFor(miner).includes("addr_test1"));
+
+  collector.send(helloAt(2_200_000n, endpoint.toBech32(), previewPolicy));
+  await until(
+    () => gate.refusalFor(miner).includes("addr_test1"),
+    "the gate to learn its terms from hello",
+  );
+
+  const expected = derivePrepay(
+    { network: "preview", scriptHash: previewPolicy },
+    { payout: miner, spender: endpoint, blockFee: 2_200_000n },
+  ).address.toBech32();
+  const refusal = gate.refusalFor(miner);
+  assert.ok(refusal.includes(expected), refusal);
+  assert.ok(refusal.includes("2.200000 ADA"), refusal);
+  // Nothing was asked: the derivation is pure and the collector never answered.
+  assert.ok(!collector.received.some((f) => f.t === "prepay-ask"), "no ask was needed");
 });

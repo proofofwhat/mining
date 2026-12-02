@@ -562,27 +562,120 @@ test("a price is lovelace as digits, and anything else is fatal", () => {
   assert.throws(() => readPrice("-1"), /digits/);
 });
 
-test("the refusal names the address once a lookup has returned", async () => {
+test("without terms, the refusal names the address once a lookup has returned", async () => {
   // The sentence a rig displays is the only channel that reaches a miner, so
   // it carries the whole instruction rather than a hint. Most firmware shows
   // the rejection string; see STRATUM-WIRE.md.
+  //
+  // This is the fallback path, not the intent: a gate with no `useTerms` is one
+  // behind a collector too old to send `Hello.prepayEndpoint`. It has nothing
+  // to derive from, so it can only repeat what a read gave it.
   const chain = { async read() { return { holdings: [], prepay: PREPAY_ADDRESS }; } };
   const gate = new PrepayGate(chain as unknown as PrepaySource, 2_200_000n);
   const miner = payout();
 
-  // Cold: the price alone, because nothing has been read and an address it
-  // guessed would be worse than none.
   assert.equal(gate.refusalFor(miner), "no funded prepay at 2.200000 ADA a block");
   assert.ok(!gate.refusalFor(miner).includes("addr"));
 
   gate.admits(miner);
   await settled();
 
-  // Warm: where to send ada, and still the price, so a miner can check the two
-  // against each other with one `prepay -- derive`.
+  // Where to send ada, and still the price, so a miner can check the two
+  // against each other with one `npm run prepay -- derive`.
   const warm = gate.refusalFor(miner);
   assert.ok(warm.includes("2.200000 ADA"), warm);
   assert.ok(warm.includes(PREPAY_ADDRESS), warm);
+});
+
+test("with terms, the very first refusal names the address, having read nothing", () => {
+  // The defect this pins: a refusal carrying the price and no address, over and
+  // over, because the address came only out of a verdict and no lookup had ever
+  // returned one. A rig owner cannot read the endpoint's log, so "the reason is
+  // in the log" is not an answer — the rejection string is the whole channel.
+  const endpoint = payout();
+  const chain = { reads: 0, async read() { this.reads += 1; throw new Error("unreachable"); } };
+  const gate = new PrepayGate(chain as unknown as PrepaySource, PRICE);
+  gate.useTerms(CHAIN, endpoint);
+  const miner = payout();
+
+  const refusal = gate.refusalFor(miner);
+  const expected = derivePrepay(CHAIN, {
+    payout: miner,
+    spender: endpoint,
+    blockFee: PRICE,
+  }).address.toBech32();
+
+  assert.ok(refusal.includes(expected), refusal);
+  assert.equal(chain.reads, 0, "a pure derivation waits on nothing");
+});
+
+test("a lookup that keeps failing still tells the miner where to send ada", async () => {
+  // A failed lookup is deliberately forgotten rather than cached, so the next
+  // reconnect retries. That is right, and it used to take the address with it:
+  // every refusal addressless for as long as the provider stayed sick, which is
+  // exactly when a miner is most stuck.
+  const endpoint = payout();
+  const chain = { async read(): Promise<never> { throw new Error("the tiplink is not up yet"); } };
+  const gate = new PrepayGate(chain as unknown as PrepaySource, PRICE);
+  gate.useTerms(CHAIN, endpoint);
+  const miner = payout();
+
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    assert.equal(gate.admits(miner), false);
+    await settled();
+    const refusal = gate.refusalFor(miner);
+    assert.ok(refusal.includes("addr_test1"), `attempt ${attempt}: ${refusal}`);
+  }
+});
+
+test("the gate derives the address a miner would derive themselves", () => {
+  // A gate that named an address nobody else derives would be worse than one
+  // that named none: the ada would land somewhere no endpoint reads. The
+  // validator comes from the committed blueprint lock on both sides, and the
+  // authoriser travels in the username, so both must reach the derivation.
+  const endpoint = payout();
+  const gate = new PrepayGate({ async read(): Promise<never> { throw new Error("x"); } } as unknown as PrepaySource, PRICE);
+  gate.useTerms(CHAIN, endpoint);
+  const miner = payout();
+  const nominated = "9f".repeat(28);
+
+  for (const authoriser of [undefined, nominated]) {
+    const theirs = derivePrepay(CHAIN, {
+      payout: miner,
+      ...(authoriser ? { authoriser: { kind: "key" as const, hash: authoriser } } : {}),
+      spender: endpoint,
+      blockFee: PRICE,
+    }).address.toBech32();
+    assert.ok(gate.refusalFor(miner, authoriser).includes(theirs), `authoriser ${authoriser}`);
+  }
+
+  // And the two are different addresses, so the test above is not passing by
+  // both sides ignoring the authoriser.
+  assert.notEqual(gate.refusalFor(miner), gate.refusalFor(miner, nominated));
+});
+
+test("an address learned from a read outlives the verdict that carried it", async () => {
+  // The no-terms path, hardened: a gate behind an old collector that read the
+  // address once must not lose it when a later read fails.
+  let fail = false;
+  const chain = {
+    async read() {
+      if (fail) throw new Error("gone");
+      return { holdings: [], prepay: PREPAY_ADDRESS };
+    },
+  };
+  const gate = new PrepayGate(chain as unknown as PrepaySource, PRICE, undefined, 1);
+  const miner = payout();
+
+  gate.admits(miner);
+  await settled();
+  assert.ok(gate.refusalFor(miner).includes(PREPAY_ADDRESS));
+
+  fail = true;
+  await new Promise((r) => setTimeout(r, 5));
+  gate.admits(miner);
+  await settled();
+  assert.ok(gate.refusalFor(miner).includes(PREPAY_ADDRESS), "the failed read must not erase it");
 });
 
 test("a draw that empties a prepay keeps telling the miner where to top up", async () => {

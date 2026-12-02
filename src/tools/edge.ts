@@ -147,13 +147,21 @@ if (noStratum && apiPort <= 0) {
   process.exit(1);
 }
 
-if (noStratum && prepayPrice !== undefined) {
+if (noStratum && prepayPrice !== undefined && prepayPrice > 0n) {
   // A price is a policy for admitting miners, and there are none. Refusing is
   // better than ignoring it: an operator who set one believes this endpoint is
   // charging somebody, and the collector's link for a reader must be free.
+  //
+  // **Zero is not a price**, and refusing it here refused the reader this
+  // repository's own example file configures — `WHAT_PREPAY_PRICE=0`, under
+  // "A READER: the reading and no miners". A blank variable is fatal by
+  // design (`readPriceFlag`, design.md §B PP2-07), so `0` is the only
+  // spelling of free a unit can carry, and the guard has to let it through or
+  // there is no spelling left. Found on 2026-11-28, deploying a reader.
   console.error(
-    "--no-stratum takes no --prepay-price: there are no miners to charge, and\n" +
-      "the collector's link for a reader is a free one.",
+    `--no-stratum takes no --prepay-price, and this one is ${prepayPrice}: there are\n` +
+      "no miners to charge, and the collector's link for a reader is a free one.\n" +
+      "Pass 0, or leave the variable out.",
   );
   process.exit(1);
 }
@@ -240,11 +248,16 @@ const prepaySource: PrepaySource = {
 };
 const gate =
   prepayPrice === undefined ? undefined : new PrepayGate(prepaySource, prepayPrice, log);
-if (prepayPrice !== undefined) {
+if (prepayPrice !== undefined && prepayPrice > 0n) {
   console.log(
     `  prepay      ${(Number(prepayPrice) / 1e6).toFixed(6)} ADA a block, miners must be funded`,
   );
   console.log(`              the collector must pass --prepay-price ${prepayPrice} to match`);
+} else if (prepayPrice === 0n) {
+  // Said, because zero is a real setting a unit carries deliberately, and
+  // the line above would otherwise print "0.000000 ADA a block, miners must be
+  // funded" — which is the opposite of what a free endpoint does.
+  console.log("  prepay      free (--prepay-price 0), this wallet funds every block");
 }
 
 if (mode === "pool") {

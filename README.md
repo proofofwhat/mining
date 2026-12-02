@@ -62,7 +62,7 @@ touches Cardano lives in `src/chain/` and uses
 
 ```sh
 npm install
-npm test            # 353 tests, no network needed
+npm test            # 361 tests, no network needed
 npm run typecheck
 npm run parity      # prove the TS difficulty rule matches the validator's
 npm run contracts   # print the validator hashes in force

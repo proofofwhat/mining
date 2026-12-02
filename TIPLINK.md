@@ -429,9 +429,10 @@ it.
 
 ## Tests
 
-`test/tiplink.test.ts`, 48 tests, no chain and no key: the codec and its
+`test/tiplink.test.ts`, 51 tests, no chain and no key: the codec and its
 framing, the materiality rule, the submit state machine including a rollback of
-a confirmed block, the prepay ask and its rate limit, several links on one
-collector each with its own price, and the link itself against a fake
-collector — `hello` agreement, clock extrapolation, seq ordering, staleness,
-and the solution round trip.
+a confirmed block, the prepay ask and its rate limit, the endpoint address
+arriving in `hello` so a refusal can name an address with nothing read, several
+links on one collector each with its own price, and the link itself against a
+fake collector — `hello` agreement, clock extrapolation, seq ordering,
+staleness, and the solution round trip.

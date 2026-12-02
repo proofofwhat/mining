@@ -10,10 +10,10 @@
  *
  * There is no registry, no datum and no on-chain record of who agreed to what.
  * All five parameters are baked into the script hash, so **every (chain, payout
- * address, authoriser, endpoint, price) has its own address**. Funding one is
- * an ordinary transfer
- * from any wallet, which is the point: a miner needs no tooling, no signing key
- * beside a CLI, and nothing to get wrong beyond the derivation itself.
+ * address, authoriser, endpoint, price) has its own address**. Funding one is an
+ * ordinary transfer from any wallet, which is the point: a miner needs no
+ * tooling, no signing key beside a CLI, and nothing to get wrong beyond the
+ * derivation itself.
  *
  * That is also the one thing they must get right. An address handed to you
  * encodes somebody else's choice of all five; one you derived yourself encodes
@@ -922,6 +922,27 @@ export class PrepayGate {
   private readonly warming = new Set<string>();
   private readonly log: (line: string) => void;
   private readonly ttl: number;
+  /**
+   * Every prepay address this gate has ever named, by miner key.
+   *
+   * Separate from `verdicts` because the two have opposite lifetimes. A verdict
+   * is a fact about a balance and has to expire; an address is a fact about an
+   * agreement and never changes while the five parameters hold. Keeping it here
+   * means a lookup that fails — which deletes the verdict on purpose, so the
+   * next reconnect retries — does not also forget where the miner should send
+   * ada.
+   */
+  private readonly addresses = new Map<string, string>();
+  /**
+   * What this gate needs to derive an address without asking anyone.
+   *
+   * Attached rather than constructed, for the same reason `PrepayEndpoint`
+   * takes its follower that way: the edge builds the gate while it parses its
+   * flags, and the endpoint address arrives later, in `hello`. Undefined means
+   * either a collector older than `Hello.prepayEndpoint` or a one-process node
+   * that never needed it.
+   */
+  private terms?: { chain: PrepayChain; spender: Core.Address };
 
   constructor(
     private readonly source: PrepaySource,
@@ -931,6 +952,42 @@ export class PrepayGate {
   ) {
     this.log = log ?? (() => undefined);
     this.ttl = ttlMs;
+  }
+
+  /**
+   * Teach this gate the two facts it cannot learn from a miner.
+   *
+   * With them, `refusalFor` names the address on the **first** refusal and on
+   * every refusal after a failed lookup, because the derivation is pure. The
+   * price is already held; the chain and the endpoint come off `hello`.
+   */
+  useTerms(chain: PrepayChain, spender: Core.Address): void {
+    this.terms = { chain, spender };
+  }
+
+  /**
+   * One miner's prepay address, derived here, or undefined if it cannot be.
+   *
+   * Pure: no chain read, no await, nothing that can fail on a sick provider.
+   * The validator comes out of the committed blueprint lock, which is why a
+   * box that builds its own copy is refused elsewhere — a derivation that
+   * disagreed with everybody else's would be worse than none.
+   */
+  private derivedAddress(payout: Core.Address, authoriser?: string): string | undefined {
+    if (!this.terms) return undefined;
+    try {
+      return derivePrepay(this.terms.chain, {
+        payout,
+        ...(authoriser ? { authoriser: { kind: "key" as const, hash: authoriser } } : {}),
+        spender: this.terms.spender,
+        blockFee: this.blockFee,
+      }).address.toBech32();
+    } catch (err) {
+      // A derivation that throws is a misconfigured endpoint, not a miner's
+      // problem, and it must not cost them the rest of the refusal.
+      this.log(`prepay derivation failed: ${(err as Error).message}`);
+      return undefined;
+    }
   }
 
   /**
@@ -976,6 +1033,8 @@ export class PrepayGate {
       const { holdings, prepay } = await this.source.read(payout, authoriser);
       const funded = canFundFromHoldings(holdings, this.blockFee);
       this.verdicts.set(key, { funded, at: Date.now(), prepay });
+      // Kept past the verdict's life. See `addresses`.
+      if (prepay) this.addresses.set(key, prepay);
       if (funded) {
         this.log(`prepay found for ${key.slice(0, 20)}…; it will authorize on reconnect`);
       }
@@ -1039,14 +1098,29 @@ export class PrepayGate {
    *
    * The price is always there: a prepay funded at the wrong one is a *different
    * address*, invisible rather than rejected, so naming the price is what makes
-   * the refusal actionable at all. The address is there once a lookup has
-   * returned, which means the **first** refusal after a cold start carries the
-   * price alone and every one after it carries both. That is the right way
-   * round — the first is the one nobody reads, and the reconnect is where a
-   * miner is actually looking.
+   * the refusal actionable at all.
+   *
+   * **So is the address, whenever this gate knows its terms.** It used to come
+   * only out of a verdict, which made it conditional on a chain read having
+   * returned: the first refusal carried the price alone, and a lookup that kept
+   * failing meant a refusal that never named an address at all — while the
+   * reason went to a log on a box the miner has no account on. A refusal that
+   * never names an address is what that looks like from the rig, and the
+   * rejection string is the only channel a rig has. The derivation is pure,
+   * so there is no reason for it to wait on anything; `useTerms` is what
+   * supplies it.
+   *
+   * Three sources, in order: derived here, then the address a past read
+   * returned, then the current verdict's. The derivation is first because it is
+   * the only one that cannot be missing, and the fallbacks are what serve a
+   * collector too old to send `prepayEndpoint`.
    */
   refusalFor(payout: Core.Address, authoriser?: string): string {
-    const prepay = this.verdicts.get(minerKey(payout, authoriser))?.prepay;
+    const key = minerKey(payout, authoriser);
+    const prepay =
+      this.derivedAddress(payout, authoriser) ??
+      this.addresses.get(key) ??
+      this.verdicts.get(key)?.prepay;
     return (
       `no funded prepay at ${this.publishedPrice} a block` +
       (prepay ? `; send ada to ${prepay}` : "")
@@ -1141,6 +1215,22 @@ export class PrepayEndpoint implements PrepaySource {
    */
   get spenderKeyHash(): string {
     return credentialOf(this.spender).hash;
+  }
+
+  /**
+   * This endpoint's address, bech32: the `spender` parameter of the agreement.
+   *
+   * Published over the link so the gate on the other side can derive a miner's
+   * prepay address itself. It is the one of the five facts the edge never had,
+   * and without it a refusal could only name an address a chain read had
+   * already returned — which is no address at all on the first refusal, and
+   * none ever if the read keeps failing. See `Hello.prepayEndpoint`.
+   *
+   * Not a secret: it is the address every draw is signed by and is visible on
+   * every block this endpoint carries.
+   */
+  get spenderAddress(): string {
+    return this.spender.toBech32();
   }
 
   /**

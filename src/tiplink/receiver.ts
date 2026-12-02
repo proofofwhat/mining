@@ -16,7 +16,7 @@ import { createConnection, type Socket } from "node:net";
 import { Core } from "@blaze-cardano/sdk";
 
 import { isRow, type BlockRow, type Summary } from "../blocks/row.js";
-import type { PrepayGate, PrepayReading, PrepaySource } from "../chain/prepay.js";
+import type { PrepayChain, PrepayGate, PrepayReading, PrepaySource } from "../chain/prepay.js";
 import type { ShareLedger } from "../pool/ledger.js";
 import type { GradedShare, Job, Tip } from "../stratum/job.js";
 import { toHex } from "../what/hash.js";
@@ -268,15 +268,35 @@ export class Receiver implements PrepaySource {
   /** The backfill request outstanding, if any. */
   private backfill?: string;
   /**
-   * Set when the collector's log could not reach back as far as was asked.
+   * The height a backfill asked for and the collector's log could not reach.
    *
-   * Which is a normal state — a log started on a running chain does not have
-   * the chain's early history — and the reason this is remembered rather than
-   * retried: without it, every block would provoke a request for rows that
-   * will never exist. Cleared on a new connection, because a collector that
-   * restarted may have been replayed since.
+   * Undefined when nothing is outstanding. Set means stop asking, and the
+   * reason to remember it rather than retry is that without it every block
+   * provokes a request for rows that do not exist.
+   *
+   * It holds the height rather than a flag because *not asking* must end on
+   * its own. The collector answers a backfill empty only when its newest row
+   * is below what was asked for, so the condition is exactly "the log has not
+   * got there yet" — and `keep` clears this the moment a summary says it has.
+   * As a flag it outlived the thing it described: on 2026-11-28 the edge asked
+   * for 4,297 in the same second the collector's catch-up was writing it, got
+   * the empty answer, and then held 4,296 with the latch set and nothing in
+   * either log to say so. A collector that restarts clears it too, because the
+   * request was sent to a link that no longer exists.
    */
-  private starved = false;
+  private starvedFrom?: number;
+  /** The height the outstanding backfill asked from, for the latch above. */
+  private askedFrom?: number;
+  /**
+   * Heights the collector served around rather than serving.
+   *
+   * A hole the collector's own catch-up could not reach is a real state and
+   * its summary says so with `complete: false`. Without this the gap scan
+   * would ask for such a height once per block for the life of the link.
+   * Per-connection, like everything else here: a collector that restarted may
+   * have been repaired since.
+   */
+  private readonly absent = new Set<number>();
 
   constructor(options: ReceiverOptions) {
     this.o = { ...DEFAULTS, ...options };
@@ -382,7 +402,9 @@ export class Receiver implements PrepaySource {
     // collector will never be answered, and a log that fell short before may
     // have been rebuilt since.
     this.backfill = undefined;
-    this.starved = false;
+    this.askedFrom = undefined;
+    this.starvedFrom = undefined;
+    this.absent.clear();
     // Same reasoning, and the gate depends on it: an ask sent to the old
     // collector will never be answered, and leaving the promise hanging until
     // its timeout would hold a lookup slot against the cap for 45 s. Rejecting
@@ -535,13 +557,37 @@ export class Receiver implements PrepaySource {
    * papered over — the collector's `summary` is what says whether the history
    * is whole, and this box must not improve on that answer.
    *
+   * `filling` says which of two things a row below the newest one means, and
+   * the answer is not the same for both paths. On the live path it is a
+   * rollback: the chain replaced a block this box already has, and everything
+   * above it goes. On a backfill it is a hole being filled, and the rows above
+   * it are still the chain's — truncating there would delete the tip to insert
+   * its own history, which is how asking for the gap made things worse rather
+   * than better.
+   *
    * Every row is checked on arrival. These came over a network from a box this
    * one cannot audit, and a malformed row would become a wrong figure on a
    * page rather than a visible error.
    */
-  private keep(rows: BlockRow[], summary?: Summary): void {
+  private keep(rows: BlockRow[], summary?: Summary, filling = false): void {
     if (this.o.cacheBlocks <= 0) return;
     if (summary) this.blockSummary = summary;
+
+    // The collector's own account of its log is what un-latches `starvedFrom`:
+    // the rows it could not serve exist now, so the next tip asks again. This
+    // is the only way out short of a reconnect, and it has to be here rather
+    // than in `askForBlocks`, because that returns early while the latch is on.
+    if (
+      this.starvedFrom !== undefined &&
+      summary?.height !== null &&
+      summary !== undefined &&
+      summary.height >= this.starvedFrom
+    ) {
+      this.log(
+        `the collector's log reaches ${summary.height} now; asking again for ${this.starvedFrom}`,
+      );
+      this.starvedFrom = undefined;
+    }
 
     for (const row of rows) {
       if (!isRow(row)) {
@@ -552,6 +598,13 @@ export class Receiver implements PrepaySource {
       if (newest && row.height <= newest.height) {
         const held = this.blocks.find((r) => r.height === row.height);
         if (held && held.hash === row.hash) continue;
+        if (!held && filling) {
+          // A hole closing. In ascending position, so the cache stays sorted
+          // and the intervals a reader derives from it stay the chain's.
+          const at = this.blocks.findIndex((r) => r.height > row.height);
+          this.blocks.splice(at, 0, row);
+          continue;
+        }
         this.blocks = this.blocks.filter((r) => r.height < row.height);
         this.log(`block ${row.height} replaced an earlier one: a rollback`);
       }
@@ -568,12 +621,32 @@ export class Receiver implements PrepaySource {
     // between the two — is not evidence about anything current.
     if (frame.id !== this.backfill) return;
     this.backfill = undefined;
-    this.keep(frame.rows, frame.summary);
+    this.keep(frame.rows, frame.summary, true);
+
+    // The collector served rows but not the one asked for, so that height is
+    // not in its log and no number of asks will produce it — a hole the
+    // collector's own catch-up could not reach is a real state, and the
+    // summary says `complete: false` for exactly this. Remembered so the gap
+    // scan below steps over it instead of asking once a block forever.
+    if (
+      this.askedFrom !== undefined &&
+      frame.rows.length > 0 &&
+      !frame.rows.some((r) => r.height === this.askedFrom)
+    ) {
+      this.log(`the collector's log has no block ${this.askedFrom}; leaving that gap alone`);
+      this.absent.add(this.askedFrom);
+    }
 
     if (frame.rows.length === 0) {
       // The collector's log does not reach what was asked for. Asking again
-      // would be a loop, so stop until the next connection.
-      this.starved = true;
+      // straight away would be a loop, so remember the height and stop until
+      // its own summary says it got there — and say so, because an edge that
+      // has quietly stopped asking is what cost two and a half hours.
+      this.starvedFrom = this.askedFrom;
+      this.log(
+        `the collector's log stops below ${this.askedFrom ?? "what was asked for"} ` +
+          `(it holds up to ${this.blockSummary.height ?? "nothing"}); not asking again until it grows`,
+      );
       return;
     }
     if (frame.more) this.askForBlocks();
@@ -583,23 +656,50 @@ export class Receiver implements PrepaySource {
    * Ask for the blocks this box is missing, if it is missing any.
    *
    * Driven by `state`, so at most one request per block rather than per tick.
-   * From where the cache ends when it has something, from a window behind the
-   * tip when it is empty — a fresh edge wants recent history, not the whole
-   * chain.
+   * From the oldest hole when the cache has one, from where the cache ends
+   * when it is whole, from a window behind the tip when it is empty — a fresh
+   * edge wants recent history, not the whole chain.
+   *
+   * The hole is the case this missed until 2026-11-28, and missing it is why
+   * the two bugs above produced a page that stayed wrong. A live `block` frame
+   * puts the tip in the cache whatever came before it, so after the collector
+   * had been behind, `newest >= height` was true with sixteen blocks missing
+   * underneath and the condition read as "nothing to ask for". Reaching the
+   * tip is not the same as holding the history.
    */
   private askForBlocks(): void {
-    if (this.o.cacheBlocks <= 0 || this.starved) return;
+    if (this.o.cacheBlocks <= 0 || this.starvedFrom !== undefined) return;
     if (this.backfill !== undefined) return;
     const height = this.state?.height;
     if (height === undefined) return;
 
     const newest = this.blocks.at(-1)?.height;
-    if (newest !== undefined && newest >= height) return;
+    const gap = this.firstGap();
+    if (gap === undefined && newest !== undefined && newest >= height) return;
 
-    const from = newest === undefined ? Math.max(0, height - this.o.cacheBlocks + 1) : newest + 1;
+    const from =
+      gap ?? (newest === undefined ? Math.max(0, height - this.o.cacheBlocks + 1) : newest + 1);
     const id = randomUUID();
     this.backfill = id;
+    this.askedFrom = from;
     if (!this.send({ t: "backfill", id, from })) this.backfill = undefined;
+  }
+
+  /**
+   * The oldest height missing from the middle of the cache, if any.
+   *
+   * The first step wider than one block, which is the hole's own start rather
+   * than the row below it — that height is what a backfill asks for and what
+   * `absent` is keyed on. A gap the collector has already declined to serve is
+   * stepped over, so one unreachable block does not hide every later hole.
+   */
+  private firstGap(): number | undefined {
+    for (let i = 1; i < this.blocks.length; i += 1) {
+      const from = this.blocks[i - 1]!.height + 1;
+      if (this.blocks[i]!.height === from) continue;
+      if (!this.absent.has(from)) return from;
+    }
+    return undefined;
   }
 
   /** Blocks for a reader, and the collector's account of its own log. */
@@ -666,6 +766,27 @@ export class Receiver implements PrepaySource {
         `  prepay ${(Number(this.o.prepayPrice) / 1e6).toFixed(6)} ADA a block,` +
           ` agreed by both halves, miners must be funded`,
       );
+    }
+    // The gate can now derive a miner's address itself, so a refusal names
+    // where to send ada without waiting on a chain read. `network` and
+    // `policy` are the chain and were compared above, so what goes in is what
+    // this box was configured for and agreed on. See `Hello.prepayEndpoint`.
+    if (this.o.gate && hello.prepayEndpoint) {
+      try {
+        // `hello.network` was compared with this box's own above, so the
+        // narrowing is the comparison's, not an assumption.
+        this.o.gate.useTerms(
+          { network: hello.network, scriptHash: hello.policy } as PrepayChain,
+          Core.Address.fromBech32(hello.prepayEndpoint),
+        );
+        this.log(`  prepay endpoint ${hello.prepayEndpoint}, so a refusal can name the address`);
+      } catch (err) {
+        // Not fatal: the price and the chain still agree, and a gate without
+        // terms is the behaviour that shipped before this field existed.
+        this.log(`  prepay endpoint unusable (${(err as Error).message}); refusals will not name an address`);
+      }
+    } else if (this.o.gate && !hello.prepayEndpoint) {
+      this.log("  collector sent no prepay endpoint; refusals can only name an address once read");
     }
   }
 

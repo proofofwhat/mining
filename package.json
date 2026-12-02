@@ -1,8 +1,13 @@
 {
   "name": "proof-of-what",
-  "version": "0.1.0",
+  "version": "1.0.1",
   "type": "module",
   "description": "Stratum server, block submitter and validator for the Proof of What? (WHAT) chain",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/proofofwhat/mining.git"
+  },
   "engines": {
     "node": ">=24"
   },
